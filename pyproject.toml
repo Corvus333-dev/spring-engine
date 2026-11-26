@@ -29,6 +29,7 @@ accel = ["Bottleneck>=1.6.0"]
 
 [dependency-groups]
 dev = ["pytest>=9.1.1"]
+eda = ["ipykernel>=7.4.0", "kaleido>=1.5.2", "plotly>=7.1.0"]
 
 [project.scripts]
 spring-engine = "spring_engine.cli:main"
