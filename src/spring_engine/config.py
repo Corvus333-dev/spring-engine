@@ -16,11 +16,15 @@ class DataConfig:
     lon_bounds: tuple[float, float] = (-125.0, -66.0)
     elevation_bounds: tuple[int, int] = (-100, 4500)
 
-    chill_bounds = (0.0, 7.0)
-    gdd_bounds = (10.0, 30.0)
-
     trans_gap: int = 14
     cycle_gap: int = 274
+
+    chill_bounds: tuple[float, float] = (0.0, 7.0)
+    gdd_bounds: tuple[float, float] = (10.0, 30.0)
+
+    issue_month: int = 3
+    max_lag: int = 9
+    max_lead: int = 3
 
 class DirConfig:
     def __init__(self, cfg: DataConfig):

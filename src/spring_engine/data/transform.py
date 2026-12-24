@@ -219,40 +219,52 @@ def engineer_monthly_features(ds):
         'gdd_sum': ds.gdd.groupby('time.month').sum('time'),
     })
 
-def compose_examples(labels, features, issue_month=3, max_lag=9, buffer=3):
+def compose_examples(labels, features, issue_month, max_lag, max_lead, buffer=3):
     """
-    Assembles one supervised learning example per phenology label by attaching `max_lag` months of lagged weather
-    features preceding `issue_month` for the corresponding grid cell. Examples with onsets prior to the assigned
-    forecast issue date are flagged as not forecastable, as they partially contain post-onset weather data.
+    Assembles one supervised learning example per phenology label by attaching `max_lag` months of weather features
+    prior to `issue_month` and `max_lead` months of weather feature norms starting from `issue_month`. Labels assigned
+    to cycles issued after the feature record ends are omitted. Examples with onsets prior to their forecast issue date
+    are flagged as non-forecastable.
 
     Args:
         labels (pd.DataFrame): Phenology labels, including columns ['cell_id', 'onset_date'].
         features (pd.DataFrame): Weather features, including columns
             ['cell_id', 'year', 'month', 'ppt_sum', 'tmax_mean', 'tmin_mean', 'chill_sum', 'gdd_sum'].
-        issue_month (int): Forecast issue month, which succeeds (on the first day of month) the lagged feature window.
-            Must be in range [1, 12]. Defaults to 3.
-        max_lag (int): Number of consecutive months preceding `issue_month` to use for lagged feature construction.
-            Must be in range [1, 12]. Defaults to 9.
-        buffer (int): Number of consecutive months preceding `issue_month` in which an onset is assigned to the upcoming
-            cycle, but flagged as not forecastable (i.e., annual cycle begins `buffer` months prior to `issue_month`).
+        issue_month (int): Forecast issue month. Must be in range [1, 12].
+        max_lag (int): Number of months prior to `issue_month` (exclusive) to use for lagged feature construction.
+            Must be in range [0, 12].
+        max_lead (int): Number of months starting from `issue_month` (inclusive) to use for lead feature construction.
+            Must be in range [0, 12].
+        buffer (int): Number of months prior to `issue_month` in which an onset is assigned to the upcoming
+            cycle, but flagged as non-forecastable (i.e., annual cycle begins `buffer` months prior to `issue_month`).
             Must be in range [0, 11]. Defaults to 3.
 
     Returns:
         pd.DataFrame: Examples dataset, retaining labels schema (including target variables `sin_doy` and `cos_doy`),
-        with `max_lag` months of lagged features (e.g., 'ppt_sum_jan') and `is_forecastable` appended.
+        with `max_lag` months of weather features (e.g., 'ppt_sum_jan'), `max_lead` months of weather feature norms
+        (e.g., 'ppt_sum_mar_norm'), `cycle_year`, and `is_forecastable` appended.
 
     Raises:
-        ValueError: If `issue_month` or `max_lag` is not in range [1, 12], or `buffer` is not in range [0, 11].
+        ValueError: If `issue_month`, `max_lag`, `max_lead`, or `buffer` are outside their valid ranges.
         ValueError: If `features` contains non-unique (`cell_id`, `year`, `month`) combinations.
+
+    Notes:
+        - Use `cycle_year` for downstream temporal splits.
+        - Norms are static per-cell, per-month means over all feature years. They are intended as crude priors on
+          typical weather, and over a sufficiently long record each year only contributes a small portion of the mean.
     """
-    if not 1 <= max_lag <= 12:
-        raise ValueError(f"Lag window must be between 1 and 12 (got {max_lag})")
+    feature_cols = ['ppt_sum', 'tmax_mean', 'tmin_mean', 'chill_sum', 'gdd_sum']
 
-    if not 1 <= issue_month <= 12:
-        raise ValueError(f"Issue month must be between 1 and 12 (got {issue_month})")
+    bounds = {
+        'Issue month': (issue_month, 1, 12),
+        'Lag window': (max_lag, 0, 12),
+        'Lead window': (max_lead, 0, 12),
+        'Buffer window': (buffer, 0, 11),
+    }
 
-    if not 0 <= buffer <= 11:
-        raise ValueError(f"Buffer window must be between 0 and 11 (got {buffer})")
+    for desc, (actual, lo, hi) in bounds.items():
+        if not lo <= actual <= hi:
+            raise ValueError(f"{desc} must be between {lo} and {hi} (got {actual})")
 
     labels = labels.copy()
     features = features.copy()
@@ -261,8 +273,10 @@ def compose_examples(labels, features, issue_month=3, max_lag=9, buffer=3):
     onset_month = labels['onset_date'].dt.month
     offset = (onset_month - issue_month + buffer) // 12 # Offset is in {-1, 0, 1}
 
+    labels['cycle_year'] = onset_year + offset
+
     labels['period'] = pd.PeriodIndex.from_fields(
-        year=onset_year + offset,
+        year=labels['cycle_year'],
         month=issue_month,
         freq='M'
     )
@@ -275,23 +289,39 @@ def compose_examples(labels, features, issue_month=3, max_lag=9, buffer=3):
         freq='M'
     )
 
-    feature_cols = ['ppt_sum', 'tmax_mean', 'tmin_mean', 'chill_sum', 'gdd_sum']
+    last_period = features['period'].max() # Feature record terminus
+    labels = labels[labels['period'] <= last_period + 1]
+
+    issue_keys = labels[['cell_id', 'period']].drop_duplicates().reset_index(drop=True)
+    lag_blocks, lead_blocks = [], []
+
+    norms = features.groupby(['cell_id', 'month'])[feature_cols].mean()
     features = features.set_index(['cell_id', 'period'])[feature_cols].sort_index()
 
     if not features.index.is_unique:
         raise ValueError("Features contains non-unique grid cell and period combinations")
 
-    issue_keys = labels[['cell_id', 'period']].drop_duplicates().reset_index(drop=True)
-    feature_blocks = []
-
     for lag in range(max_lag, 0, -1):
-        m = calendar.month_abbr[(issue_month - lag - 1) % 12 + 1].lower()
-        lag_keys = issue_keys.assign(period=issue_keys['period'] - lag)
-        feature_block = lag_keys.join(features, on=['cell_id', 'period'])[feature_cols]
-        feature_block.columns = [f"{c}_{m}" for c in feature_cols]
-        feature_blocks.append(feature_block)
+        m_num = (issue_month - lag - 1) % 12 + 1
+        m_abbr = calendar.month_abbr[m_num].lower()
 
-    feature_table = pd.concat([issue_keys, *feature_blocks], axis=1)
+        lag_keys = issue_keys.assign(period=issue_keys['period'] - lag)
+        lag_block = lag_keys.join(features, on=['cell_id', 'period'])[feature_cols]
+
+        lag_block.columns = [f"{c}_{m_abbr}" for c in feature_cols]
+        lag_blocks.append(lag_block)
+
+    for lead in range(max_lead):
+        m_num = (issue_month + lead - 1) % 12 + 1
+        m_abbr = calendar.month_abbr[m_num].lower()
+
+        lead_keys = issue_keys.assign(month=m_num)
+        lead_block = lead_keys.join(norms, on=['cell_id', 'month'])[feature_cols]
+
+        lead_block.columns = [f"{c}_{m_abbr}_norm" for c in feature_cols]
+        lead_blocks.append(lead_block)
+
+    feature_table = pd.concat([issue_keys, *lag_blocks, *lead_blocks], axis=1)
 
     return (
         labels.merge(feature_table, how='left', on=['cell_id', 'period'], validate='many_to_one')

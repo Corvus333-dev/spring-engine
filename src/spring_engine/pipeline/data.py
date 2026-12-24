@@ -110,7 +110,13 @@ class DataPipeline:
             input_dir=self.dir_cfg.features
         )
 
-        examples = transform.compose_examples(labels, features)
+        examples = transform.compose_examples(
+            labels=labels,
+            features=features,
+            issue_month=self.data_cfg.issue_month,
+            max_lag=self.data_cfg.max_lag,
+            max_lead=self.data_cfg.max_lag
+        )
 
         io.write_table(
             df=examples,
