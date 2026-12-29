@@ -9,6 +9,7 @@ def _make_obs(test_case: list[dict]) -> pd.DataFrame:
         "site_id": 1,
         "latitude": 39.889560,
         "longitude": -87.199478,
+        "elevation_in_meters": 160,
         "state": "IN",
         "individual_id": 1,
         "observation_date": "2025-07-18",
