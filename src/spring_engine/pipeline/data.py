@@ -115,7 +115,7 @@ class DataPipeline:
             features=features,
             issue_month=self.data_cfg.issue_month,
             max_lag=self.data_cfg.max_lag,
-            max_lead=self.data_cfg.max_lag
+            max_lead=self.data_cfg.max_lead
         )
 
         io.write_table(
